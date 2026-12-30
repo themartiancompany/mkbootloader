@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+
+# SPDX-License-Identifier: AGPL-3.0
+
+#    -----------------------------------------------------
+#    Copyright © 2024, 2025, 2026  Pellegrino Prevete
+#
+#    All rights reserved
+#    -----------------------------------------------------
+#
+#    This program is free software: you can redistribute
+#    it and/or modify it under the terms of the
+#    GNU Affero General Public License as published by
+#    the Free Software Foundation, either version 3 of
+#    the License, or (at your option) any later version.
+#
+#    This program is distributed in the hope that it
+#    will be useful, but WITHOUT ANY WARRANTY;
+#    without even the implied warranty of
+#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#    See the GNU Affero General Public License for
+#    more details.
+#
+#    You should have received a copy of the
+#    GNU Affero General Public License
+#    along with this program.
+#    If not, see <https://www.gnu.org/licenses/>.
+
+_bin="$(
+  dirname \
+    "$(command \
+         -v \
+	 "env")")"
+_lib="$(
+  realpath \
+    "${_bin}/../lib")"
+_crash_bash="${_lib}/libcrash-bash/crash-bash"
+_sourced \
+  "${_crash_bash}" \
+  2>"/dev/null" || \
+  source \
+    "${_crash_bash}"
+
+# shellcheck disable=SC2034
+_global_variables() {
+  build_date=""
+  out_file=""
+  syslinux_cfg=""
+  plain_text=""
+  auto_cfg=""
+  cfg_checksum=""
+  entry_name=""
+  short_name=""
+  arch_name=""
+  boot_method=""
+  install_dir=""
+  mksystemd_boot_opts=()
+  color=""
+  quiet=""
+}
+
+_requirements() {
+  local \
+    _lib
+  _lib="$(
+    _get_lib)"
+  if [[ ! -d "${_lib}/systemd/boot" ]]; then
+    _msg_error \
+      "systemd-boot binaries directory not found!" \
+      1
+  fi
+}
+
+_get_script_dir() {
+  realpath -- \
+    "$(
+      dirname -- \
+        "${BASH_SOURCE[0]}")"
+}
+
+_get_cfg_path() {
+  local \
+    _sys_path \
+    _local_path \
+    _path \
+    _msg=()
+  _sys_path="$(
+    _get_usr)/lib/${app_name}/configs"
+  _local_path="$(
+    dirname \
+      "$(_get_script_dir)")/configs"
+  _path="${_sys_path}"
+  if [[ ! -e "${_sys_path}" ]]; then
+    _msg=(
+      "Path ${_sys_path} not found."
+    )
+    _msg_warning \
+      "${_msg[*]}"
+    _path="$(
+      realpath \
+        "${_local_path}" || \
+	true)"
+    if [[ ! -e "${_path}" ]]; then
+      _msg=(
+        "Path ${_path} not found."
+      )
+      _msg_warning \
+        "${_msg[*]}"
+      _msg=(
+        "Missing configurations."
+      )
+      _msg_error \
+        "${_msg[*]}" \
+	1
+    fi
+  fi
+  printf \
+    "%s" \
+    "${_path}"
+}
+
+_make_systemd-boot_common() {
+  local \
+    _volume="${1}" \
+    _bootmode="${2}" \
+    _boot_loader
+  _boot_loader="$(
+    _get_boot_loader \
+      "${_bootmode}")"
+  _install_dir_cmd \
+    "${_volume}" \
+    "/loader" \
+  _install_cmd \
+    "${_volume}" \
+    "${work_dir}/$(
+      _get_bl \
+        "${_boot_loader}")/$(
+          _get_bl_cfg \
+            "${_boot_loader}")/loader.conf" \
+    "/loader"
+}
+
+_upper() {
+  local \
+    _string="${1}"
+  echo \
+    "${_string}" | \
+    tr \
+      '[:lower:]' \
+      '[:upper:]'
+}
+
+_get_platform() {
+  local \
+    _boot_method="${1}" \
+    _platform
+  if [[ "${_boot_method}" == "mbr" ]]; then
+    _platform="pc"
+  elif [[ "${_boot_method}" == "eltorito" ]]; then
+    _platform="pc-eltorito"
+  elif [[ "${_boot_method}" == "efi" ]]; then
+    _platform="efi"
+  elif [[ "${_boot_method}" == "qemu" ]]; then
+    _platform="qemu"
+  elif [[ "${_boot_method}" == "uboot" ]]; then
+    _platform="qemu"
+  fi
+  echo \
+    "${_platform}"
+}
+
+_get_arch() {
+  local \
+    _arch="${1}"
+  if [[ "${_arch}" == "armv7h" ]] ||
+     [[ "${_arch}" == "arm" ]] ||
+     [[ "${_arch}" == "armv6l" ]]; then
+    _arch="arm"
+  elif [[ "${_arch}" == "aarch64" ]]; then
+    _arch="arm64"
+  fi
+  echo \
+    "${_arch}"
+}
+
+_out_file_name() {
+  local \
+    _arch="${1}" \
+    _boot_method="${2}" \
+    _CODE
+  _CODE="${_arch}"
+  if [[ "${_arch}" == "i386" ]]; then
+    _CODE="IA32"
+  elif [[ "${_arch}" == "x86_64" ]]; then
+    _CODE="x64"
+  elif [[ "${_arch}" == "armv7h" ]] ||
+       [[ "${_arch}" == "arm" ]] ||
+       [[ "${_arch}" == "armv6l" ]]; then
+    _CODE="ARM"
+  elif [[ "${_arch}" == "aarch64" ]]; then
+    _CODE="ARM64"
+  fi
+  echo \
+    "BOOT${_CODE}.$(
+      _upper \
+        "${_boot_method}")"
+}
+
+_out_file_auto_detect() {
+  pwd
+}
+
+_mksystemdboot() {
+  local \
+    _out="${1}" \
+    _bootmode="${2}" \
+    _root="pacstrap" \
+    _bl \
+    _filename \
+    _lib \
+    _root \
+  _lib="/usr/lib/systemd/boot"
+  _filename="$(
+    _get_bootloader \
+      "${_bootmode}")$(
+        _get_arch_code \
+          "${_bootmode}").$(
+            _get_platform \
+              "${_bootmode}")"
+  _bl="$(\
+    _get \
+      "${_root}" \
+      "dir")${_lib}/$(
+        _get_platform \
+          "${_bootmode}")/${_filename}"
+  if [ -d "${_out}" ]; then
+    _out="${_out}/$(
+      _get_standalone_name \
+        "${_bootmode}")"
+  fi
+  cp \
+    "${_bl}" \
+    "${_out}"
+}
+
+
+_cfg_dir_auto_detect() {
+  local \
+    _tmp_dir \
+    _mksystemd_bootcfg_opts=() \
+    _loader \
+    _entries
+  _tmp_dir="$(
+    mktemp \
+      -d)"
+  _loader="${_tmp_dir}/loader.cfg"
+  _entries="${_tmp_dir}/entries"
+  if [[ "${quiet}" == "n" ]]; then
+    _mksystemd_bootcfg_opts+=(
+      -v
+    )
+  fi
+  _mksystemd_bootcfg_opts+=(
+    "${mksystemd_bootcfg_opts[@]}"
+  )
+  mksystemd-bootcfg \
+    "${_mksystemd_bootcfg_opts[@]}" \
+    "${_tmp_dir}"
+  _set \
+    "cfg" \
+    "dir" \
+    "${_tmp_dir}"
+}
+
+# Set defaults and, if present, overrides
+# from arch-grub command line option parameters
+_set_overrides() {
+  local \
+    _embed_cfg=""
+  _set_override \
+    "build" \
+    "date" \
+    "$(_get_date_human)"
+  _set_override \
+    "out" \
+    "file" \
+    "$(_out_file_auto_detect)"
+  _set_override \
+    "entry" \
+    "name" \
+    "DogeOS"
+  _set_override \
+    "short" \
+    "name" \
+    "arch"
+  _set_override \
+    "arch" \
+    "name" \
+    "$(uname \
+        -m)"
+  _set_override \
+    "boot" \
+    "method" \
+    "efi"
+  if [[ -v override_quiet ]]; then
+    quiet="${override_quiet}"
+  elif [[ -z "${quiet}" ]]; then
+    quiet="y"
+  fi
+  if [[ -v override_color ]]; then
+    color="${override_color}"
+  elif [[ -z "${color}" ]]; then
+    color="n"
+  fi
+  if [[ "${cfg_dir}" == "" ]]; then
+    _cfg_dir_auto_detect
+  fi
+}
+
+# Show help usage, with an exit status.
+# $1: exit status number.
+_usage() {
+  local \
+    _usage_text
+  IFS='' \
+    read \
+      -r \
+      -d '' \
+      _usage_text << \
+        ENDUSAGETEXT || true
+usage:
+  ${app_name}
+    [options]
+    <out_file>
+
+  options:
+     -C <cfg_dir>         Whether to use a specific configuration
+                          directory.
+                          Default: '${cfg_dir}'
+     -g                   Pass to auto-generate a configuration
+                          file using mksystemd-bootcfg.
+                          Default: '${auto_cfg}'
+     -b <boot_method>     Boot method (mbr, eltorito, efi).
+			  Default: '${boot_method}'
+     -a <arch_name>       Architecture ('aarch64', 'arm', 'armv7h',
+                                        'armv6', 'i386', 'x86_64')
+			  Default: '${arch_name}'
+     -h                   This message.
+     -c                   Enable color output
+     -v                   Enable verbose output
+  mksystemd-bootcfg options:
+     -L <entry_name>      Sets an alternative entry name
+			  Default: '${entry_name}'
+     -l <short_name>      Short entry name.
+			  Default: '${short_name}'
+     -U <fsuuid>          Add an UUID for an encrypted boot disk.
+     -u <fsuuid>          Add an UUID for an unencrypted boot disk.
+     -K <kernel>          Add the path of a kernel inside a boot disk.
+     -k <kernel_sum>      SHA256 sums of the kernel.
+     -I <initrd>          Path of the initrd inside the
+                          boot disks.
+     -i <initrd_sum>      SHA256 sum of the initrd.
+     -e <boot_key>        Path of the encryption key inside
+                          the boot disk.
+                          Set to "" for unencrypted disks.
+
+  <out>         Output directory or systemd-boot binary path.
+                Default: ./BOOT<arch_code>.<platform>
+ENDUSAGETEXT
+  _printf \
+    '%s\n' \
+    "${_usage_text}"
+  exit \
+    "${1}"
+}
+
+_display_flags() {
+  local \
+    _flags=(
+      "${1}"
+    ) \
+    _flag
+  for _flag \
+    in "${_flags[@]}"; do
+  _msg_info "                              ${_flag}"
+  done
+}
+
+# Shows configuration options.
+_show_config() {
+  _msg_info "${app_name} configuration"
+  _msg_info "                       Build Date:   ${build_date}"
+  _msg_info "                Configuration dir:   ${_cfg_dir:-Auto}"
+  _msg_info "                     Architecture:   ${arch_name}"
+  _msg_info "                       Entry name:   ${entry_name}"
+  _msg_info "                       Short name:   ${short_name}"
+  _msg_info "                      Boot Method:   ${boot_method}"
+  _msg_info "                      Output file:   ${out_file}"
+  _msg_info " Configuration generation options:   ${mksystemd_boot_opts[*]}"
+}
+
+_globals
+_global_variables
+
+_requirements
+
+# shellcheck disable=SC2034
+while \
+  getopts \
+    'o:C:gb:a:cvh?' \
+    arg; do
+  case \
+    "${arg}" in
+    o)
+      override_out_file="${OPTARG}" ;;
+    C)
+      override_cfg_dir="${OPTARG}" ;;
+    g)
+      override_auto_cfg="true" ;;
+    b)
+      override_boot_method="${OPTARG}" ;;
+    a)
+      override_arch_name="${OPTARG}" ;;
+    c)
+      override_color="y" ;;
+    v)
+      override_quiet="n" ;;
+    h|?)
+      _set_overrides
+      _usage \
+        0 ;;
+    *)
+      _msg=(
+        "Invalid argument '${arg}'."
+      )
+    _msg_error \
+      "${_msg[*]}" \
+      0
+    _usage \
+      1 ;;
+  esac
+done
+shift \
+  $((
+    OPTIND - 1 ))
+mksystemd_boot_opts=(
+  "$@"
+)
+_set_overrides
+out_file="$(
+  realpath \
+    -q -- \
+    "${out_file}")"
+if [ -d "${out_file}" ]; then
+  out_file="${out_file}/$(
+    _out_file_name \
+      "${arch_name}" \
+      "${boot_method}")"
+fi
+app_opts=(
+  "${boot_method}"
+  "${arch_name}"
+  "${grub_cfg}"
+  "${out_directory}"
+)
+_show_config
+_mksystemdboot \
+  "${app_opts[@]}"
+# vim:set sw=2 sts=-1 et:
